@@ -643,4 +643,10 @@
     <string name="audio_export_existing">目标不是空白新建文件，或无法确认其大小。请选择新的文件名，避免覆盖已有内容。</string>
     <string name="audio_share_ready">音频副本已就绪，仅临时授权分享此副本。</string>
     <string name="audio_export_no_space">目标位置剩余空间不足，请释放空间或选择其他位置。</string>
+    <string name="audio_repair_required">音频文件需要修复，请在“检查已下载音频”中修复</string>
+    <string name="audio_resume_unavailable">上次曲目不在当前筛选中，或尚未下载，无法离线续听</string>
+    <string name="audio_resume_playlist">继续上次：%1$s · %2$s</string>
+    <string name="audio_recent_playlists">最近收听</string>
+    <string name="audio_search_marks">搜索时间书签</string>
+    <string name="audio_share_cache_full">临时分享空间已满，可另存为文件，或待旧分享过期后重试</string>
 </resources>

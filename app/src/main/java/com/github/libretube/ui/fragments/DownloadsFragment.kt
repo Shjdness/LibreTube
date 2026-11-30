@@ -258,7 +258,7 @@ class DownloadsFragment : DynamicLayoutManagerFragment(R.layout.fragment_downloa
         binding.downloadsEmpty.isVisible = displayed.isEmpty()
         binding.deleteAll.isVisible = !showFolders && displayed.isNotEmpty()
         binding.shuffleAll.isVisible = !showFolders && displayed.any { it.finishedAudio != null }
-        binding.resumeAll.isVisible = pendingAudioCount > 0 || items.any { it.audioItem?.isFinished == false }
+        binding.resumeAll.isVisible = pendingAudioCount > 0 || items.any { it.finishedAudio == null }
     }
 
     private fun shelfItems() = sortDownloads(items.filter { (channel == null || it.channelKey == channel) && com.github.libretube.repo.AudioLibraryRepository.matchesGroup(it.download.toStreamItem(), groupChannels) }, DownloadSortingOrder.entries[sortIndex])
@@ -269,7 +269,16 @@ class DownloadsFragment : DynamicLayoutManagerFragment(R.layout.fragment_downloa
         item.download.uploader.ifBlank { getString(R.string.unknown) }
 
     private fun toggleDownload(download: DownloadWithItems): Boolean {
-        val item = download.audioItem?.takeUnless { it.isFinished } ?: return false
+        if (download.unavailableReason.isNotEmpty()) {
+            MaterialAlertDialogBuilder(requireContext()).setMessage(R.string.audio_repair_required)
+                .setPositiveButton(R.string.audio_redownload_issues) { _, _ ->
+                    DownloadHelper.requestForegroundDownload(requireContext(), Intent(requireContext(), DownloadService::class.java)
+                        .setAction(DownloadService.ACTION_REPAIR_AUDIO)
+                        .putStringArrayListExtra(DownloadService.EXTRA_AUDIO_IDS, arrayListOf(download.download.videoId)))
+                }.setNegativeButton(R.string.cancel, null).show()
+            return false
+        }
+        val item = download.audioItem?.takeUnless { download.finishedAudio != null } ?: return false
         val connected = service
         if (connected == null) {
             DownloadHelper.downloadAudio(requireContext(), download.download.videoId)
@@ -292,6 +301,8 @@ class DownloadsFragment : DynamicLayoutManagerFragment(R.layout.fragment_downloa
         val position = audioAdapter.currentList.indexOfFirst { it.audioItem?.id == id }
         if (position < 0) return
 
+        val item = audioAdapter.currentList[position]
+        if (status is DownloadStatus.Progress) item.currentAudioBytes = status.downloaded
         val row = binding.downloadsRecView.findViewHolderForAdapterPosition(position) as? DownloadsViewHolder
         row?.binding?.apply {
             when (status) {
@@ -302,8 +313,10 @@ class DownloadsFragment : DynamicLayoutManagerFragment(R.layout.fragment_downloa
                 is DownloadStatus.Progress -> {
                     downloadOverlay.isVisible = true
                     resumePauseBtn.setImageResource(R.drawable.ic_pause)
-                    if (!progressBar.isIndeterminate) progressBar.incrementProgressBy(status.progress.toInt())
-                    fileSize.text = progressBar.progress.formatAsFileSize()
+                    progressBar.isIndeterminate = status.total <= 0
+                    progressBar.max = 1000
+                    if (status.total > 0) progressBar.progress = (status.downloaded.toDouble() / status.total * 1000).toInt().coerceIn(0, 1000)
+                    fileSize.text = status.downloaded.formatAsFileSize()
                 }
             }
         }

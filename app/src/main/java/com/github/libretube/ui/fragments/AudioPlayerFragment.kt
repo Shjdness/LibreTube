@@ -168,7 +168,7 @@ class AudioPlayerFragment : Fragment(R.layout.fragment_audio_player), AudioPlaye
 
         binding.playbackOptions.setOnClickListener {
             playerController?.let {
-                PlaybackOptionsSheet(it)
+                PlaybackOptionsSheet()
                     .show(childFragmentManager)
             }
         }

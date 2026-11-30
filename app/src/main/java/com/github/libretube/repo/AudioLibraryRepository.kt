@@ -35,7 +35,10 @@ object AudioLibraryRepository {
         updateAuthors(records)
         val statuses = Database.downloadDao().audioStatuses().associateBy { it.videoId }
         records.forEach {
-            it.audioUnavailable = statuses[it.download.videoId]?.reason?.isNotEmpty() == true
+            val status = statuses[it.download.videoId]
+            it.audioUnavailable = status?.ready == false
+            it.unavailableReason = status?.reason.orEmpty()
+            it.currentAudioBytes = it.audioItem?.let { audio -> runCatching { java.nio.file.Files.size(audio.path) }.getOrDefault(0) } ?: 0
             it.finishedAudio
         }
         records
@@ -49,7 +52,13 @@ object AudioLibraryRepository {
         for (record in dao.getAll()) {
             val old = statuses[record.download.videoId]
             if (old?.reason?.isNotEmpty() == true) continue
-            val ready = record.finishedAudio != null
+            val complete = record.finishedAudio
+            val unreadable = old == null && complete != null && !readableAudio(complete.path.toString())
+            if (unreadable) {
+                dao.updateAudioStatus(AudioDownloadStatus(record.download.videoId, false, "unreadable"))
+                continue
+            }
+            val ready = complete != null
             if (old?.ready != ready) {
                 dao.updateAudioStatus(AudioDownloadStatus(record.download.videoId, ready))
             }
@@ -96,7 +105,7 @@ object AudioLibraryRepository {
         CheckResult(records.size, issues)
     }
 
-    private fun readableAudio(path: String): Boolean {
+    fun readableAudio(path: String): Boolean {
         val extractor = android.media.MediaExtractor()
         return try {
             extractor.setDataSource(path)

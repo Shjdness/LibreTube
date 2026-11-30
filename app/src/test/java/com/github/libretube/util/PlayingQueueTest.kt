@@ -6,6 +6,21 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PlayingQueueTest {
+    @Test fun offlineFilteringUsesTheSameOrderForBothDirections() {
+        PlayingQueue.setStreams(listOf("QAoffline01", "QAoffline02", "QAoffline03", "QAoffline04").map { StreamItem(url = it, title = it) })
+        val ready = setOf("QAoffline01", "QAoffline03")
+        assertEquals(listOf("QAoffline03"), PlayingQueue.adjacentIds("QAoffline01", repeatAll = true, eligible = ready))
+        assertEquals(listOf("QAoffline01"), PlayingQueue.adjacentIds("QAoffline03", reverse = true, repeatAll = true, eligible = ready))
+        assertEquals(emptyList<String>(), PlayingQueue.adjacentIds("QAoffline03", repeatAll = false, eligible = ready))
+    }
+
+    @Test fun oneAvailableTrackIsAnEffectiveSingleTrackQueue() {
+        PlayingQueue.setStreams(listOf("QAoffline01", "QAoffline02", "QAoffline03").map { StreamItem(url = it, title = it) })
+        assertEquals(listOf("QAoffline01"), PlayingQueue.eligibleIds(setOf("QAoffline01")))
+        assertEquals(emptyList<String>(), PlayingQueue.adjacentIds("QAoffline01", repeatAll = true, eligible = setOf("QAoffline01")))
+        assertEquals(emptyList<String>(), PlayingQueue.eligibleIds(emptySet()))
+    }
+
     @After
     fun resetQueue() { PlayingQueue.clear() }
 

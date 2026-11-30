@@ -85,6 +85,7 @@ class PlaylistFragment : DynamicLayoutManagerFragment(R.layout.fragment_playlist
     private var readyAudioIds = emptySet<String>()
     private var selectedAuthor: String? = null
     private var isBookmarked = false
+    private var listening: com.github.libretube.util.PlaylistListeningStore.Entry? = null
 
     // view models
     private val playlistViewModel: PlaylistViewModel by activityViewModels()
@@ -128,6 +129,30 @@ class PlaylistFragment : DynamicLayoutManagerFragment(R.layout.fragment_playlist
         binding.playlistProgress.isVisible = true
         binding.bookmark.isVisible = !localPlaylist
         binding.bookmark.setOnClickListener { toggleBookmark() }
+        binding.continuePlaylist.setOnClickListener {
+            val saved = listening ?: return@setOnClickListener
+            val items = visibleTracks().map { it.item }
+            val track = items.firstOrNull { it.url?.toID() == saved.trackId }
+            if (track == null) android.widget.Toast.makeText(requireContext(), R.string.audio_resume_unavailable, android.widget.Toast.LENGTH_LONG).show()
+            else startPlayback(items, track, saved.positionMs)
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            listening = com.github.libretube.util.PlaylistListeningStore.get(requireContext(), playlistId)
+            if (savedInstanceState == null) listening?.let {
+                selectedAuthor = it.author
+                selectedSortOrder = it.sort
+                playlistViewModel.setQuery(it.query)
+            }
+            if (_binding != null) showPlaylistVideos()
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                com.github.libretube.util.PlaylistListeningStore.changes.collect {
+                    listening = com.github.libretube.util.PlaylistListeningStore.get(requireContext(), playlistId)
+                    updateListeningButton()
+                }
+            }
+        }
         binding.playAll.setOnClickListener { startPlayback(visibleTracks().map { it.item }) }
         binding.shuffle.setOnClickListener { startPlayback(visibleTracks().map { it.item }.shuffled()) }
         bindAudioLibraryControls(binding.audioControls,
@@ -414,9 +439,11 @@ class PlaylistFragment : DynamicLayoutManagerFragment(R.layout.fragment_playlist
         sheet.show(manager)
     }
 
-    private fun startPlayback(items: List<StreamItem>, clicked: StreamItem? = null) {
+    private fun startPlayback(items: List<StreamItem>, clicked: StreamItem? = null, positionMs: Long? = null) {
         viewLifecycleOwner.lifecycleScope.launch {
-            NavigationHelper.playPlaylistAudio(requireContext(), items, playlistId, playlistName, clicked)
+            com.github.libretube.util.PlaylistListeningStore.context(requireContext(), playlistId,
+                selectedAuthor, selectedSortOrder, playlistViewModel.searchQuery.value.orEmpty())
+            NavigationHelper.playPlaylistAudio(requireContext(), items, playlistId, playlistName, clicked, resumePositionMs = positionMs)
         }
     }
 
@@ -483,6 +510,7 @@ class PlaylistFragment : DynamicLayoutManagerFragment(R.layout.fragment_playlist
         binding.authorFilter.text = author?.let(::authorName) ?: getString(R.string.all_playlist_authors)
         binding.authorFilter.contentDescription = getString(R.string.filter_playlist_author) + ", " + binding.authorFilter.text
         binding.authorFilter.isEnabled = playlistFeed.isNotEmpty()
+        updateListeningButton()
         binding.playAll.isEnabled = items.isNotEmpty()
         binding.shuffle.isEnabled = items.isNotEmpty()
         binding.nothingHere.isVisible = items.isEmpty() && (snapshotComplete || playlist.videos <= 0)
@@ -490,6 +518,15 @@ class PlaylistFragment : DynamicLayoutManagerFragment(R.layout.fragment_playlist
         binding.snapshotStatus.isVisible = !snapshotComplete
         binding.snapshotStatus.text = getString(R.string.bookmark_partial, playlistFeed.size)
         updatePlaylistDuration(items)
+    }
+
+    private fun updateListeningButton() {
+        val views = _binding ?: return
+        views.continuePlaylist.isVisible = listening?.trackId?.isNotBlank() == true
+        listening?.let { saved ->
+            views.continuePlaylist.text = getString(R.string.audio_resume_playlist, saved.title,
+                DateUtils.formatElapsedTime(saved.positionMs / 1000))
+        }
     }
 
     private fun loadVisibleDates() {

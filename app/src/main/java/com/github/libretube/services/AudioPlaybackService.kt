@@ -337,14 +337,15 @@ class AudioPlaybackService : MediaLibraryService(), MediaLibrarySession.Callback
         return eligibleAdjacent().filterNot(failedAutomaticTracks::contains)
     }
 
-    private fun eligibleAdjacent(reverse: Boolean = false) = PlayingQueue.adjacentIds(currentId, reverse).let { ids ->
-        if (localOnly || com.github.libretube.repo.AudioLibraryRepository.offlineOnly) ids.filter { it in readyAudioIds } else ids
-    }
+    private fun eligibleIds() = if (localOnly || com.github.libretube.repo.AudioLibraryRepository.offlineOnly) readyAudioIds else null
+
+    private fun eligibleAdjacent(reverse: Boolean = false) = PlayingQueue.adjacentIds(currentId, reverse, eligible = eligibleIds())
 
     private fun playAdjacent(reverse: Boolean = false, automatic: Boolean = false) {
         val candidates = if (automatic) automaticCandidates() else eligibleAdjacent(reverse).take(1)
         if (candidates.isEmpty()) {
-            if (automatic && PlayingQueue.repeatMode == Player.REPEAT_MODE_ALL && PlayingQueue.size() == 1) {
+            if (automatic && !stopAfterCurrent && PlayerHelper.autoPlayEnabled && PlayingQueue.repeatMode == Player.REPEAT_MODE_ALL &&
+                PlayingQueue.eligibleIds(eligibleIds()) == listOf(currentId)) {
                 player.seekTo(0)
                 player.play()
             }

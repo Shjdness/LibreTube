@@ -110,13 +110,17 @@ object PlayingQueue {
         return null
     }
 
-    fun adjacentIds(current: String?, reverse: Boolean = false, repeatAll: Boolean = repeatMode == Player.REPEAT_MODE_ALL): List<String> = synchronized(queue) {
-        val ordered = queue.mapNotNull { it.url?.toID() }.let { if (reverse) it.asReversed() else it }
+    fun adjacentIds(current: String?, reverse: Boolean = false, repeatAll: Boolean = repeatMode == Player.REPEAT_MODE_ALL, eligible: Set<String>? = null): List<String> = synchronized(queue) {
+        val ordered = queue.mapNotNull { it.url?.toID() }.filter { eligible == null || it in eligible }.let { if (reverse) it.asReversed() else it }
         val index = ordered.indexOf(current)
         if (index < 0) return@synchronized emptyList()
         val remaining = ordered.drop(index + 1)
         if (repeatAll) remaining + ordered.take(index)
         else remaining
+    }
+
+    fun eligibleIds(eligible: Set<String>? = null): List<String> = synchronized(queue) {
+        queue.mapNotNull { it.url?.toID() }.filter { eligible == null || it in eligible }.distinct()
     }
 
     fun hasPrev() = getPrev() != null

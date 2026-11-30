@@ -1,5 +1,19 @@
 # LibreTube 个人定制版 · 维护与许可证说明
 
+## 2.3.0 — reliability and listening workflow
+
+- Playback options reconnect to the media session after Android recreates the view or process.
+- Known damaged audio remains unavailable until explicitly repaired and validated; playback, export and download rows respect the same persisted availability state. Completed downloads validate a readable audio sample; unreadable backup audio rolls back the restore transaction.
+- Offline next/previous, preloading and repeat-all use the same eligible ordering, including a mixed queue with only one downloaded track.
+- Backup settings use a typed allowlist and range validation before database changes. Internal preference migration keys are excluded; startup recovers individual invalid settings without clearing the library.
+- Playback queue snapshots and small progress checkpoints are separate atomic files. Disk synchronization is confined to IO; v2 and legacy queue preferences remain readable until migration succeeds.
+- Each playlist remembers its track, position, author filter, sort and query. The library offers recently listened playlists and searchable time bookmarks (label/title/author).
+- Download rows render precomputed file sizes and refresh on availability changes. Progress uses a bounded scale for large files.
+- Repeated shares reuse content-verified immutable copies. Share cache admission is bounded (512 MiB, or one larger source), with 24-hour retention and cleanup before new shares. Saving to a user-selected file remains available when cache admission is full.
+- Export cancellation closes open read/write streams to unblock cooperative providers. Providers that block before returning a descriptor or ignore closure still require device/provider-specific testing.
+- Package identity and signing certificate are preserved; Room schema remains version 30. No account, video playback or automatic deletion of downloaded media is introduced.
+
+
 这是 [LibreTube](https://github.com/libre-tube/LibreTube) 的独立 fork，用于满足个人使用需求的自定义修改。
 
 ## 基本信息

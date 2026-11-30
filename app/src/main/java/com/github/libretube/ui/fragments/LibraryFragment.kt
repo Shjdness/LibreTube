@@ -123,6 +123,12 @@ class LibraryFragment : DynamicLayoutManagerFragment(R.layout.fragment_library) 
             findNavController().navigate(R.id.action_libraryFragment_to_watchHistoryFragment)
         }
         bindAudioLibraryControls(binding.audioControls, onGroup = { groupChannels = it; refresh() })
+        binding.recentPlaylists.setOnClickListener { showRecentPlaylists() }
+        binding.searchMarks.setOnClickListener {
+            com.github.libretube.ui.dialogs.AudioTimeMarksDialog().apply {
+                arguments = androidx.core.os.bundleOf("all_marks" to true)
+            }.show(childFragmentManager, "all_time_marks")
+        }
         binding.continueListening.setOnClickListener {
             viewLifecycleOwner.lifecycleScope.launch { com.github.libretube.helpers.NavigationHelper.resumePlayback(requireContext()) }
         }
@@ -133,6 +139,22 @@ class LibraryFragment : DynamicLayoutManagerFragment(R.layout.fragment_library) 
         }
         showTab()
         refresh()
+    }
+
+    private fun showRecentPlaylists() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val recent = com.github.libretube.util.PlaylistListeningStore.entries(requireContext()).filter {
+                PlaylistsHelper.getPlaylistType(it.playlistId) == PlaylistType.PUBLIC || playlists.any { list -> list.id == it.playlistId }
+            }.take(20)
+            if (_binding == null) return@launch
+            val labels = recent.map { it.name + "\n" + it.title + " · " + android.text.format.DateUtils.formatElapsedTime(it.positionMs / 1000) }
+            MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.audio_recent_playlists)
+                .setItems(if (labels.isEmpty()) arrayOf(getString(R.string.emptyList)) else labels.toTypedArray()) { _, index ->
+                    recent.getOrNull(index)?.let {
+                        com.github.libretube.helpers.NavigationHelper.navigatePlaylist(requireContext(), it.playlistId, PlaylistsHelper.getPlaylistType(it.playlistId))
+                    }
+                }.setNegativeButton(R.string.cancel, null).show()
+        }
     }
 
     private fun sortKey() = if (selectedTab == 0) "library_playlist_sort" else "library_bookmark_sort"

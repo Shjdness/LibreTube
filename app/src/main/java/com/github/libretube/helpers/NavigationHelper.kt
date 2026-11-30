@@ -55,6 +55,7 @@ object NavigationHelper {
         name: String?,
         clicked: StreamItem? = null,
         append: Boolean = false,
+        resumePositionMs: Long? = null,
     ) {
         val offline = com.github.libretube.repo.AudioLibraryRepository.offlineOnly || !NetworkHelper.isNetworkAvailable(context)
         val ordered = items.filter { !it.url.isNullOrBlank() }
@@ -80,6 +81,7 @@ object NavigationHelper {
             isOffline = offline,
             queueName = name,
             allowDownloadedFallback = clicked == null,
+            resumePositionMs = resumePositionMs,
         ))
     }
 

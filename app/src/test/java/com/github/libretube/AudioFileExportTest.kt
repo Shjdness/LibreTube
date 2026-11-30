@@ -83,6 +83,28 @@ class AudioFileExportTest {
         } finally { Files.delete(source.path) }
     }
 
+    @Test fun cancellationClosesABlockedOutputStream() = runBlocking {
+        val source = source(ByteArray(100_000))
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val closed = java.util.concurrent.CountDownLatch(1)
+        val blocking = object : OutputStream() {
+            override fun write(value: Int) { error("Unexpected byte write") }
+            override fun write(bytes: ByteArray, offset: Int, count: Int) {
+                entered.countDown()
+                check(closed.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "Cancel did not close output" }
+                throw IOException("Closed")
+            }
+            override fun close() { closed.countDown() }
+        }
+        try {
+            val task = launch(Dispatchers.IO) { AudioFileExport.copy(source, blocking) {} }
+            assertTrue(withContext(Dispatchers.IO) { entered.await(5, java.util.concurrent.TimeUnit.SECONDS) })
+            withTimeout(3000) { task.cancelAndJoin() }
+            assertEquals(0L, closed.count)
+            assertTrue(task.isCancelled)
+        } finally { Files.delete(source.path) }
+    }
+
     @Test fun copyingRespondsToCancellationBetweenChunks() = runBlocking {
         val source = source(ByteArray(4_000_000))
         var written = 0

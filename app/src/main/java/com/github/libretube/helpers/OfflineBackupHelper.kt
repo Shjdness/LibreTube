@@ -119,6 +119,9 @@ object OfflineBackupHelper {
                 uploader = track.uploaderName.orEmpty(), uploaderUrl = track.uploaderUrl, duration = track.duration))
             val source = File(staging, id)
             if (entry.size > 0 && source.isFile && source.length() == entry.size) {
+                require(com.github.libretube.repo.AudioLibraryRepository.readableAudio(source.path)) {
+                    "Backup audio cannot be read: " + id
+                }
                 dao.insertDownloadItem(DownloadItem(type = FileType.AUDIO, videoId = id,
                     fileName = entry.fileName.substringAfterLast('/').substringAfterLast('\\'),
                     path = source.toPath(), downloadSize = entry.size,

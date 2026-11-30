@@ -206,11 +206,21 @@ class DownloadService : LifecycleService() {
         if (!pendingAudio.add(videoId)) return
         try {
             Database.downloadDao().failPendingAudio(videoId, "")
+            val status = Database.downloadDao().audioStatus(videoId)
+            if (!status?.reason.isNullOrEmpty()) {
+                Database.downloadDao().failPendingAudio(videoId, getString(R.string.audio_repair_required))
+                return
+            }
             val previous = Database.downloadDao().findById(videoId)?.downloadItems.orEmpty()
                 .filter { it.type == FileType.AUDIO }
-            if (previous.any { it.isFinished }) {
+            if (previous.any { it.isFinished && com.github.libretube.repo.AudioLibraryRepository.readableAudio(it.path.toString()) }) {
                 Database.downloadDao().updateAudioStatus(com.github.libretube.db.obj.AudioDownloadStatus(videoId, true))
                 Database.downloadDao().removePendingAudio(videoId)
+                return
+            }
+            if (previous.any { it.isFinished }) {
+                Database.downloadDao().updateAudioStatus(com.github.libretube.db.obj.AudioDownloadStatus(videoId, false, "unreadable"))
+                Database.downloadDao().failPendingAudio(videoId, getString(R.string.audio_repair_required))
                 return
             }
             val existing = previous.firstOrNull { it.path.exists() }
@@ -375,6 +385,10 @@ class DownloadService : LifecycleService() {
                         item.downloadSize = actualSize
                         if (item.downloadSize <= 0L) error("Empty audio download")
                         Database.downloadDao().updateDownloadItem(item)
+                        if (!com.github.libretube.repo.AudioLibraryRepository.readableAudio(item.path.toString())) {
+                            Database.downloadDao().updateAudioStatus(com.github.libretube.db.obj.AudioDownloadStatus(item.videoId, false, "unreadable"))
+                            throw java.io.IOException(getString(R.string.audio_repair_required))
+                        }
                         Database.downloadDao().updateAudioStatus(com.github.libretube.db.obj.AudioDownloadStatus(item.videoId, true))
                         setPauseNotification(notificationBuilder, item, true)
                         _downloadFlow.emit(item.id to DownloadStatus.Completed)

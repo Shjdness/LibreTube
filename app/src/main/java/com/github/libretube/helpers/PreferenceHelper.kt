@@ -117,8 +117,8 @@ object PreferenceHelper {
             remove("remember_playback_speed")
         },
         PreferenceMigration(5, 6) {
-            val currentSpeed = (settings.getString(PreferenceKeys.PLAYBACK_SPEED, null)
-                ?: return@PreferenceMigration).replace("F", "").toFloat()
+            val currentSpeed = getString(PreferenceKeys.PLAYBACK_SPEED, "1").replace("F", "").toFloatOrNull()
+                ?.takeIf { it.isFinite() && it in 0.25f..3f } ?: 1f
             // round to the nearest .25 playback speed
             val speed = (currentSpeed * 4f).roundToInt() / 4f
             putString(PreferenceKeys.PLAYBACK_SPEED, speed.toString())
@@ -167,13 +167,26 @@ object PreferenceHelper {
      */
     fun initialize(context: Context) {
         settings = getDefaultSharedPreferences(context)
+        val invalid = settings.all.mapNotNull { (key, value) ->
+            val json = when (value) {
+                is String -> kotlinx.serialization.json.JsonPrimitive(value)
+                is Boolean -> kotlinx.serialization.json.JsonPrimitive(value)
+                is Number -> kotlinx.serialization.json.JsonPrimitive(value)
+                is Set<*> -> kotlinx.serialization.json.JsonPrimitive(value.joinToString(","))
+                else -> return@mapNotNull key
+            }
+            if (key == PreferenceKeys.PREFERENCE_VERSION && value !is Int && value !is Long) key
+            else if (runCatching { com.github.libretube.util.PreferenceBackupPolicy.validate(
+                    listOf(com.github.libretube.obj.PreferenceItem(key, json))) }.isFailure) key else null
+        }
+        if (invalid.isNotEmpty()) settings.edit(commit = true) { invalid.forEach { remove(it) } }
     }
 
     /**
      * Migrate preference to a new version.
      */
     fun migrate() {
-        var currentPrefVersion = getInt(PreferenceKeys.PREFERENCE_VERSION, 0)
+        var currentPrefVersion = getInt(PreferenceKeys.PREFERENCE_VERSION, 0).coerceIn(0, MIGRATIONS.count())
 
         while (currentPrefVersion < MIGRATIONS.count()) {
             val next = currentPrefVersion + 1
@@ -215,25 +228,29 @@ object PreferenceHelper {
     }
 
     fun getString(key: String?, defValue: String): String {
-        return settings.getString(key, defValue) ?: defValue
+        return runCatching { settings.getString(key, defValue) ?: defValue }.getOrDefault(defValue)
     }
 
     fun getBoolean(key: String?, defValue: Boolean): Boolean {
-        return settings.getBoolean(key, defValue)
+        return runCatching { settings.getBoolean(key, defValue) }.getOrDefault(defValue)
     }
 
     fun getInt(key: String?, defValue: Int): Int {
-        return runCatching {
-            settings.getInt(key, defValue)
-        }.getOrElse { settings.getLong(key, defValue.toLong()).toInt() }
+        return runCatching { settings.getInt(key, defValue) }.getOrElse {
+            runCatching { settings.getLong(key, defValue.toLong()).takeIf {
+                it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()
+            }?.toInt() ?: defValue }.getOrDefault(defValue)
+        }
     }
 
     fun getLong(key: String?, defValue: Long): Long {
-        return settings.getLong(key, defValue)
+        return runCatching { settings.getLong(key, defValue) }.getOrElse {
+            runCatching { settings.getInt(key, defValue.toInt()).toLong() }.getOrDefault(defValue)
+        }
     }
 
     fun getStringSet(key: String?, defValue: Set<String>): Set<String> {
-        return settings.getStringSet(key, defValue).orEmpty()
+        return runCatching { settings.getStringSet(key, defValue)?.toSet() ?: defValue }.getOrDefault(defValue)
     }
 
     fun clearPreferences() {

@@ -6,6 +6,7 @@ import android.text.format.DateUtils
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import androidx.fragment.app.DialogFragment
+import androidx.core.widget.doAfterTextChanged
 import androidx.lifecycle.lifecycleScope
 import com.github.libretube.R
 import com.github.libretube.constants.IntentData
@@ -25,12 +26,33 @@ import kotlinx.coroutines.withContext
 class AudioTimeMarksDialog : DialogFragment() {
     private var controller: MediaController? = null
     private var marks = emptyList<AudioTimeMark>()
+    private var visibleMarks = emptyList<AudioTimeMark>()
+    private var query = ""
+    private val allMarks get() = arguments?.getBoolean("all_marks") == true
     private lateinit var rows: ArrayAdapter<String>
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         rows = ArrayAdapter(requireContext(), android.R.layout.simple_list_item_1)
+        query = savedInstanceState?.getString("query").orEmpty()
+        val search = EditText(requireContext()).apply {
+            hint = getString(R.string.audio_search_marks)
+            maxLines = 1
+            setText(query)
+        }
+        val list = android.widget.ListView(requireContext()).apply {
+            adapter = rows
+            setOnItemClickListener { _, _, index, _ -> visibleMarks.getOrNull(index)?.let(::playMark) }
+        }
+        val content = android.widget.LinearLayout(requireContext()).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            val padding = (16 * resources.displayMetrics.density).toInt()
+            setPadding(padding, 0, padding, 0)
+            addView(search)
+            addView(list, android.widget.LinearLayout.LayoutParams(-1, (320 * resources.displayMetrics.density).toInt()))
+        }
+        search.doAfterTextChanged { query = it?.toString().orEmpty(); renderMarks() }
         val result = MaterialAlertDialogBuilder(requireContext()).setTitle(R.string.audio_time_marks)
-            .setAdapter(rows) { _, index -> marks.getOrNull(index)?.let(::playMark) }
+            .setView(content)
             .setPositiveButton(R.string.audio_add_time_mark, null)
             .setNegativeButton(R.string.cancel, null).create()
         result.setOnShowListener {
@@ -42,8 +64,8 @@ class AudioTimeMarksDialog : DialogFragment() {
                 editMark(AudioTimeMark(id, position, DateUtils.formatElapsedTime(position / 1000),
                     player.mediaMetadata.title?.toString().orEmpty(), player.mediaMetadata.artist?.toString().orEmpty()))
             }
-            result.listView.setOnItemLongClickListener { _, _, index, _ ->
-                val mark = marks.getOrNull(index) ?: return@setOnItemLongClickListener false
+            list.setOnItemLongClickListener { _, _, index, _ ->
+                val mark = visibleMarks.getOrNull(index) ?: return@setOnItemLongClickListener false
                 MaterialAlertDialogBuilder(requireContext()).setTitle(mark.label)
                     .setItems(arrayOf(getString(R.string.audio_rename_mark), getString(R.string.delete))) { _, choice ->
                         if (choice == 0) editMark(mark)
@@ -55,8 +77,9 @@ class AudioTimeMarksDialog : DialogFragment() {
                 true
             }
         }
+        if (allMarks) loadMarks()
         BackgroundHelper.connect(requireContext()) { connected ->
-            if (!isAdded) { connected.release(); return@connect }
+            if (!isAdded || !result.isShowing) { connected.release(); return@connect }
             controller = connected
             result.getButton(Dialog.BUTTON_POSITIVE)?.isEnabled = true
             loadMarks()
@@ -65,16 +88,30 @@ class AudioTimeMarksDialog : DialogFragment() {
     }
 
     private fun loadMarks() {
-        val id = controller?.mediaMetadata?.extras?.getString(IntentData.videoId) ?: return
+        val id = controller?.mediaMetadata?.extras?.getString(IntentData.videoId)
+        if (!allMarks && id == null) return
         markTask {
-            val saved = withContext(Dispatchers.IO) { Database.audioTimeMarkDao().getForTrack(id) }
+            val saved = withContext(Dispatchers.IO) { if (allMarks) Database.audioTimeMarkDao().getAll() else Database.audioTimeMarkDao().getForTrack(id!!) }
             if (!isAdded) return@markTask
             marks = saved
-            rows.clear()
-            rows.addAll(if (saved.isEmpty()) listOf(getString(R.string.emptyList)) else saved.map {
-                DateUtils.formatElapsedTime(it.positionMs / 1000) + " · " + it.label
-            })
+            renderMarks()
         }
+    }
+
+    private fun renderMarks() {
+        visibleMarks = marks.filter { mark ->
+            listOf(mark.label, mark.title, mark.author).any { it.contains(query.trim(), ignoreCase = true) }
+        }
+        rows.clear()
+        rows.addAll(if (visibleMarks.isEmpty()) listOf(getString(R.string.emptyList)) else visibleMarks.map {
+            (if (allMarks) it.title + " · " + it.author + "\n" else "") +
+                DateUtils.formatElapsedTime(it.positionMs / 1000) + " · " + it.label
+        })
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("query", query)
+        super.onSaveInstanceState(outState)
     }
 
     private fun editMark(mark: AudioTimeMark) {
@@ -94,6 +131,7 @@ class AudioTimeMarksDialog : DialogFragment() {
         BackgroundHelper.connect(appContext) { player ->
             if (player.mediaMetadata.extras?.getString(IntentData.videoId) == mark.trackId) {
                 player.seekTo(mark.positionMs)
+                player.play()
                 player.release()
             } else {
                 val command = player.sendCustomCommand(AudioPlaybackService.startServiceCommand,

@@ -17,7 +17,6 @@ import com.github.libretube.db.obj.DownloadWithItems
 import com.github.libretube.extensions.formatAsFileSize
 import com.github.libretube.helpers.DownloadHelper
 import com.github.libretube.helpers.ImageHelper
-import com.github.libretube.ui.adapters.callbacks.DiffUtilItemCallback
 import com.github.libretube.ui.base.BaseActivity
 import com.github.libretube.ui.extensions.setWatchProgressLength
 import com.github.libretube.ui.sheets.DownloadOptionsBottomSheet
@@ -28,13 +27,17 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlin.io.path.fileSize
 
 class DownloadsAdapter(
     private val context: Context,
     private val toggleDownload: (DownloadWithItems) -> Boolean,
     private val play: (DownloadWithItems) -> Unit
-) : ListAdapter<DownloadWithItems, DownloadsViewHolder>(DiffUtilItemCallback()) {
+) : ListAdapter<DownloadWithItems, DownloadsViewHolder>(object : androidx.recyclerview.widget.DiffUtil.ItemCallback<DownloadWithItems>() {
+    override fun areItemsTheSame(old: DownloadWithItems, new: DownloadWithItems) = old.download.videoId == new.download.videoId
+    override fun areContentsTheSame(old: DownloadWithItems, new: DownloadWithItems) = old == new &&
+        old.audioUnavailable == new.audioUnavailable && old.unavailableReason == new.unavailableReason &&
+        old.currentAudioBytes == new.currentAudioBytes
+}) {
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): DownloadsViewHolder {
         val binding = VideoRowBinding.inflate(
             LayoutInflater.from(parent.context),
@@ -46,7 +49,7 @@ class DownloadsAdapter(
 
     @SuppressLint("SetTextI18n")
     override fun onBindViewHolder(holder: DownloadsViewHolder, position: Int) {
-        val downloadWithItems = getItem(holder.bindingAdapterPosition)
+        val downloadWithItems = getItem(position)
         val download = downloadWithItems.download
         val audio = downloadWithItems.audioItem ?: return
 
@@ -60,15 +63,16 @@ class DownloadsAdapter(
             watchProgress.setWatchProgressLength(download.videoId, download.duration ?: 0)
 
             val downloadSize = audio.downloadSize
-            val currentSize = runCatching { audio.path.fileSize() }.getOrDefault(0L)
+            val currentSize = downloadWithItems.currentAudioBytes
+            val ready = downloadWithItems.finishedAudio != null
 
             progressBar.isIndeterminate = downloadSize <= 0L
             thumbnailDurationCard.isGone = true
             if (downloadSize <= 0L) {
                 progressBar.isIndeterminate = true
             } else {
-                progressBar.max = downloadSize.toInt()
-                progressBar.progress = currentSize.toInt()
+                progressBar.max = 1000
+                progressBar.progress = (currentSize.toDouble() / downloadSize * 1000).toInt().coerceIn(0, 1000)
             }
 
             val totalSizeInfo = if (downloadSize > 0) {
@@ -76,10 +80,11 @@ class DownloadsAdapter(
             } else {
                 context.getString(R.string.unknown)
             }
-            if (!audio.isFinished) {
+            if (!ready) {
                 downloadOverlay.isVisible = true
                 resumePauseBtn.setImageResource(R.drawable.ic_download)
-                fileSize.text = "${currentSize.formatAsFileSize()} / $totalSizeInfo"
+                fileSize.text = if (downloadWithItems.unavailableReason.isNotEmpty()) context.getString(R.string.audio_repair_required)
+                    else "${currentSize.formatAsFileSize()} / $totalSizeInfo"
             } else {
                 downloadOverlay.isGone = true
                 fileSize.text = totalSizeInfo
@@ -106,11 +111,11 @@ class DownloadsAdapter(
             }
 
             root.setOnClickListener {
-                if (audio.isFinished) play(downloadWithItems) else toggleDownload(downloadWithItems)
+                if (ready) play(downloadWithItems) else toggleDownload(downloadWithItems)
             }
 
             root.setOnLongClickListener {
-                if (!audio.isFinished) {
+                if (!ready) {
                     showDeleteDialog(root.context, holder.bindingAdapterPosition)
                     return@setOnLongClickListener true
                 }

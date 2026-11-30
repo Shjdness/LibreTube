@@ -8,13 +8,10 @@ import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
-import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import com.github.libretube.R
-import com.github.libretube.api.JsonHelper
-import com.github.libretube.constants.PreferenceKeys
 import com.github.libretube.db.DatabaseHolder.Database
 import com.github.libretube.extensions.TAG
 import com.github.libretube.extensions.toastFromMainDispatcher
@@ -23,12 +20,6 @@ import com.github.libretube.obj.PreferenceItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.decodeFromStream
-import kotlinx.serialization.json.encodeToStream
-import kotlinx.serialization.json.floatOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.longOrNull
 
 /**
  * Backup and restore the preferences
@@ -66,6 +57,9 @@ object BackupHelper {
                 val backupFile = requireNotNull(context.contentResolver.openInputStream(uri)).use {
                     OfflineBackupHelper.read(it, staging)
                 }
+                require(backupFile.version == 1) { "Unsupported backup version" }
+                // Validate before the database transaction or any preference replacement.
+                com.github.libretube.util.PreferenceBackupPolicy.validate(backupFile.preferences.orEmpty())
                 val playlistIds = mutableMapOf<String, String>()
                 Database.withTransaction {
 
@@ -156,46 +150,17 @@ object BackupHelper {
     private fun restorePreferences(context: Context, preferences: List<PreferenceItem>?) {
         if (preferences.isNullOrEmpty()) return
 
-        PreferenceManager.getDefaultSharedPreferences(context).edit(commit = true) {
-            // clear the previous settings
-            clear()
-
-            // decide for each preference which type it is and save it to the preferences
-            preferences.forEach { (key, jsonValue) ->
-                val value = if (jsonValue.isString) {
-                    jsonValue.content
-                } else {
-                    jsonValue.booleanOrNull
-                        ?: jsonValue.intOrNull
-                        ?: jsonValue.longOrNull
-                        ?: jsonValue.floatOrNull
-                }
-                when (value) {
-                    is Boolean -> putBoolean(key, value)
-                    is Float -> putFloat(key, value)
-                    is Long -> putLong(key, value)
-                    is Int -> {
-                        // integer preferences such as the start fragment
-                        if (key == PreferenceKeys.START_FRAGMENT || "_color" in key.orEmpty()) {
-                            putInt(key, value)
-                        } else {
-                            putLong(key, value.toLong())
-                        }
-                    }
-
-                    is String -> {
-                        if (
-                            key == PreferenceKeys.HOME_TAB_CONTENT ||
-                            key == PreferenceKeys.SELECTED_FEED_FILTERS
-                        ) {
-                            putStringSet(key, value.split(",").toSet())
-                        } else {
-                            putString(key, value)
-                        }
-                    }
-                }
-            }
+        val values = com.github.libretube.util.PreferenceBackupPolicy.validate(preferences)
+        val settings = PreferenceManager.getDefaultSharedPreferences(context)
+        // Retain internal migration state and existing preferences not present in the backup.
+        val editor = settings.edit()
+        for ((key, value) in values) when (value) {
+            is Boolean -> editor.putBoolean(key, value)
+            is Int -> editor.putInt(key, value)
+            is Long -> editor.putLong(key, value)
+            is String -> editor.putString(key, value)
+            is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
         }
-
+        check(editor.commit()) { "Could not restore settings" }
     }
 }

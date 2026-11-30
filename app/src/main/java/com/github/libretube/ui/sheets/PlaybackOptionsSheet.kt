@@ -22,15 +22,24 @@ import kotlin.math.absoluteValue
 import kotlin.math.log
 import kotlin.math.pow
 
-class PlaybackOptionsSheet(
-    private val player: MediaController
-) : ExpandedBottomSheet(R.layout.playback_bottom_sheet) {
+class PlaybackOptionsSheet : ExpandedBottomSheet(R.layout.playback_bottom_sheet) {
+    private var controller: MediaController? = null
+    private val player get() = requireNotNull(controller)
     private var _binding: PlaybackBottomSheetBinding? = null
     private val binding get() = _binding!!
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        _binding = PlaybackBottomSheetBinding.bind(view)
+        val views = PlaybackBottomSheetBinding.bind(view)
+        _binding = views
+        com.github.libretube.helpers.BackgroundHelper.connect(requireContext()) { connected ->
+            if (_binding !== views) { connected.release(); return@connect }
+            controller = connected
+            bindPlayer()
+        }
+    }
+
+    private fun bindPlayer() {
 
         binding.advancedOptions.setOnClickListener { binding.pitchControls.isGone = !binding.pitchControls.isGone }
         fun updateRewind() {
@@ -55,8 +64,8 @@ class PlaybackOptionsSheet(
             binding.speed.value = it
         }
 
-        binding.speed.value = player.playbackParameters.speed
-        binding.pitch.value = playbackPitchToSemitone(player.playbackParameters.pitch)
+        binding.speed.value = player.playbackParameters.speed.coerceIn(binding.speed.valueFrom, binding.speed.valueTo)
+        binding.pitch.value = playbackPitchToSemitone(player.playbackParameters.pitch).coerceIn(binding.pitch.valueFrom, binding.pitch.valueTo)
 
         val currentSemitone = binding.pitch.value.round(2)
         binding.semitoneEditText.setText(currentSemitone.toString())
@@ -136,6 +145,8 @@ class PlaybackOptionsSheet(
     override fun onDestroyView() {
         super.onDestroyView()
         _binding = null
+        controller?.release()
+        controller = null
     }
 
     private fun onChange() {

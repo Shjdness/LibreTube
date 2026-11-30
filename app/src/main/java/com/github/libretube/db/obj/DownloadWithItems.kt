@@ -24,6 +24,10 @@ data class DownloadWithItems(
     private val diskAudio by lazy { downloadItems.firstOrNull { it.type == FileType.AUDIO && it.isFinished } }
     @androidx.room.Ignore
     var audioUnavailable = false
+    @androidx.room.Ignore
+    var unavailableReason: String = ""
+    @androidx.room.Ignore
+    var currentAudioBytes: Long = 0
     val finishedAudio get() = if (audioUnavailable) null else diskAudio
     val channelKey get() = download.uploaderUrl?.takeIf { it.isNotBlank() } ?: download.uploader
 

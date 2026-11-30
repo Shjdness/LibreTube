@@ -661,4 +661,10 @@
     <string name="audio_export_existing">The destination is not an empty new file, or its size cannot be checked. Choose a new filename.</string>
     <string name="audio_share_ready">Audio copy ready for sharing. Only this temporary copy is shared.</string>
     <string name="audio_export_no_space">Not enough free space at the destination. Choose another location or free up space.</string>
+    <string name="audio_repair_required">Audio file needs repair. Use Check downloaded audio to repair it.</string>
+    <string name="audio_resume_unavailable">The last track is missing from the current filter or is unavailable offline.</string>
+    <string name="audio_resume_playlist">Continue: %1$s · %2$s</string>
+    <string name="audio_recent_playlists">Recently listened</string>
+    <string name="audio_search_marks">Search time bookmarks</string>
+    <string name="audio_share_cache_full">Temporary share storage is full. Save the audio as a file, or retry after older shares expire.</string>
 </resources>

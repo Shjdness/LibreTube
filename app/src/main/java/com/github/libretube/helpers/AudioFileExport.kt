@@ -16,12 +16,12 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
-import java.util.UUID
 
 /** Owns only newly-created export documents and isolated, temporary share copies. */
 object AudioFileExport {
@@ -65,32 +65,46 @@ object AudioFileExport {
             Files.getLastModifiedTime(source.path).toMillis() == source.modified
     }.getOrDefault(false)
 
-    internal suspend fun copy(source: Source, output: java.io.OutputStream, progress: (Long) -> Unit): ByteArray {
+    /** Closing the descriptor on cancellation also unblocks cooperative document providers. */
+    private suspend fun <T> cancellableStream(stream: java.io.Closeable, block: suspend () -> T): T =
+        kotlinx.coroutines.coroutineScope {
+            val closer = launch(kotlinx.coroutines.Dispatchers.IO,
+                start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                try { kotlinx.coroutines.awaitCancellation() }
+                finally { runCatching { stream.close() } }
+            }
+            try { block() } finally { closer.cancel(); closer.join() }
+        }
+
+    internal suspend fun copy(source: Source, output: java.io.OutputStream, progress: (Long) -> Unit): ByteArray = cancellableStream(output) {
         if (!unchanged(source)) throw Failure(R.string.audio_export_changed)
         val digest = MessageDigest.getInstance("SHA-256")
         var total = 0L
         var reported = -1L
         source.path.toFile().inputStream().use { input ->
-            val buffer = ByteArray(128 * 1024)
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val count = input.read(buffer)
-                if (count < 0) break
-                output.write(buffer, 0, count)
-                digest.update(buffer, 0, count)
-                total += count
-                if (total > source.size) throw Failure(R.string.audio_export_changed)
-                val percent = total * 100 / source.size
-                if (percent != reported) { reported = percent; progress(total) }
+            cancellableStream(input) {
+                val buffer = ByteArray(128 * 1024)
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                    digest.update(buffer, 0, count)
+                    total += count
+                    if (total > source.size) throw Failure(R.string.audio_export_changed)
+                    val percent = total * 100 / source.size
+                    if (percent != reported) { reported = percent; progress(total) }
+                }
             }
         }
         output.flush()
         if (total != source.size || !unchanged(source)) throw Failure(R.string.audio_export_changed)
-        return digest.digest()
+        digest.digest()
     }
 
     private suspend fun verify(context: Context, uri: Uri, source: Source, expected: ByteArray): Boolean {
         val input = try { context.contentResolver.openInputStream(uri) } catch (_: Exception) { null } ?: return false
+        return cancellableStream(input) {
         val digest = MessageDigest.getInstance("SHA-256")
         var total = 0L
         try {
@@ -109,7 +123,8 @@ object AudioFileExport {
         catch (e: Failure) { throw e }
         catch (e: IOException) { throw Failure(R.string.audio_export_verify_error, cause = e) }
         if (total != source.size || !digest.digest().contentEquals(expected)) throw Failure(R.string.audio_export_verify_error)
-        return true
+        true
+        }
     }
 
     private fun release(context: Context, uri: Uri) {
@@ -189,8 +204,39 @@ object AudioFileExport {
     }
 
     suspend fun share(context: Context, source: Source, progress: (Long) -> Unit): Result = withContext(Dispatchers.IO) {
+        shareMutex.withLock {
         val root = File(context.cacheDir, "audio-share")
-        val directory = File(root, UUID.randomUUID().toString()).apply { check(mkdirs()) }
+        check(root.isDirectory || root.mkdirs())
+        pruneShares(root)
+        val key = MessageDigest.getInstance("SHA-256").digest(
+            (source.path.toString() + ":" + source.size + ":" + source.modified + ":" + source.name).toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        val directory = File(root, key)
+        val existing = File(directory, source.name)
+        if (existing.isFile && existing.length() == source.size && unchanged(source)) {
+            val expected = source.path.toFile().inputStream().use { input ->
+                val digest = MessageDigest.getInstance("SHA-256")
+                val buffer = ByteArray(128 * 1024)
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    digest.update(buffer, 0, count)
+                }
+                digest.digest()
+            }
+            val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", existing)
+            if (verify(context, uri, source, expected) && unchanged(source)) {
+                directory.setLastModified(System.currentTimeMillis())
+                return@withLock Result(uri, source.name, source.format.mime, true)
+            }
+            throw Failure(R.string.audio_export_changed)
+        }
+        val used = root.listFiles().orEmpty().sumOf { folder ->
+            if (Files.isSymbolicLink(folder.toPath())) 0L else folder.listFiles().orEmpty().sumOf { it.length() }
+        }
+        if (source.size > maxOf(SHARE_CACHE_BYTES, source.size) - used) throw Failure(R.string.audio_share_cache_full)
+        check(directory.mkdirs())
         val file = File(directory, source.name)
         var complete = false
         try {
@@ -204,6 +250,17 @@ object AudioFileExport {
         } finally {
             if (!complete) { file.delete(); directory.delete() }
         }
+        }
+    }
+
+    private val shareMutex = Mutex()
+    private const val SHARE_CACHE_BYTES = 512L * 1024 * 1024
+    private fun pruneShares(root: File) {
+        root.listFiles().orEmpty().filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) &&
+            System.currentTimeMillis() - it.lastModified() > 24 * 60 * 60 * 1000L }.forEach { folder ->
+            folder.listFiles().orEmpty().filter { it.isFile && !Files.isSymbolicLink(it.toPath()) }.forEach { it.delete() }
+            folder.delete()
+        }
     }
 
     suspend fun cleanup(context: Context): Int = withContext(Dispatchers.IO) {
@@ -214,13 +271,7 @@ object AudioFileExport {
                 if (delete(context, uri)) record(context, uri, false)
                 if (!isPending(context, uri)) release(context, uri)
             }
-            val root = File(context.cacheDir, "audio-share")
-            // Never follow directories or links supplied by a document provider.
-            root.listFiles().orEmpty().filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) &&
-                System.currentTimeMillis() - it.lastModified() > 24 * 60 * 60 * 1000L }.forEach { folder ->
-                folder.listFiles().orEmpty().filter { it.isFile && !Files.isSymbolicLink(it.toPath()) }.forEach { it.delete() }
-                folder.delete()
-            }
+            shareMutex.withLock { pruneShares(File(context.cacheDir, "audio-share")) }
             uris.size
         }
     }

@@ -96,15 +96,13 @@ object PlayerHelper {
         get() = PreferenceHelper.getString(
             PreferenceKeys.SEEK_INCREMENT,
             "10.0"
-        ).toFloat()
-            .roundToInt()
-            .toLong() * 1000
+        ).toFloatOrNull()?.takeIf { it.isFinite() && it in 1f..600f }?.roundToInt()?.toLong()?.times(1000) ?: 10_000L
 
     private val defaultPlaybackSpeed: Float
         get() = PreferenceHelper.getString(
             PreferenceKeys.PLAYBACK_SPEED,
             "1"
-        ).replace("F", "").toFloat()
+        ).replace("F", "").toFloatOrNull()?.takeIf { it.isFinite() && it in 0.25f..3f } ?: 1f
 
     val swipeGestureEnabled: Boolean
         get() = PreferenceHelper.getBoolean(

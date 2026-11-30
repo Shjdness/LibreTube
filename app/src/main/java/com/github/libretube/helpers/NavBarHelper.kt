@@ -39,7 +39,9 @@ object NavBarHelper {
         val p = PopupMenu(context, null)
         MenuInflater(context).inflate(R.menu.bottom_menu, p.menu)
 
-        if (prefItems.size == p.menu.size) {
+        val indices = prefItems.map { it.removePrefix("-").toIntOrNull() }
+        if (prefItems.size == p.menu.size && indices.all { it != null && it in 0 until p.menu.size } &&
+            indices.distinct().size == p.menu.size) {
             return prefItems.map {
                 val menuItemId = p.menu[it.replace("-", "").toInt()].itemId
                 val isVisible = !it.contains("-")
@@ -98,7 +100,7 @@ object NavBarHelper {
             getNavBarItemPreference(context).firstOrNull { (_, isVisible) -> isVisible }?.first
                 ?: R.id.homeFragment
         } else {
-            defaultNavItems[pref].itemId
+            defaultNavItems.getOrNull(pref)?.itemId ?: defaultNavItems.first().itemId
         }
     }
 

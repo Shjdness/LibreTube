@@ -168,6 +168,13 @@
 
                 </com.google.android.material.button.MaterialButtonGroup>
 
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/continue_playlist"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:gravity="start|center_vertical" android:maxLines="3"
+                    android:visibility="gone" android:text="@string/audio_continue" />
+
                 <TextView
                     android:id="@+id/nothing_here"
                     android:layout_width="match_parent"

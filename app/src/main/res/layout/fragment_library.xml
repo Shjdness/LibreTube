@@ -19,6 +19,14 @@
         style="@style/Widget.Material3.Button.TextButton"
         android:layout_width="match_parent" android:layout_height="wrap_content"
         android:text="@string/audio_continue" android:visibility="gone" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content">
+        <com.google.android.material.button.MaterialButton android:id="@+id/recent_playlists"
+            style="@style/Widget.Material3.Button.TextButton" android:layout_width="0dp"
+            android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/audio_recent_playlists" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/search_marks"
+            style="@style/Widget.Material3.Button.TextButton" android:layout_width="0dp"
+            android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/audio_search_marks" />
+    </LinearLayout>
     <com.github.libretube.ui.views.CustomSwipeToRefresh android:id="@+id/playlist_refresh"
         android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
         <FrameLayout android:layout_width="match_parent" android:layout_height="match_parent">
