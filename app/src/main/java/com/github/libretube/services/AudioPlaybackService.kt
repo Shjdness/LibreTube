@@ -249,6 +249,29 @@ class AudioPlaybackService : MediaLibraryService(), MediaLibrarySession.Callback
         else sleepPreferences.edit().clear().apply()
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == Intent.ACTION_MEDIA_BUTTON && player.mediaItemCount == 0) {
+            // The receiver uses startForegroundService even when there is no restorable queue.
+            // Promote before disk/network work; Media3 replaces this notification once audio is ready.
+            val notification = androidx.core.app.NotificationCompat.Builder(this,
+                com.github.libretube.LibreTubeApp.PLAYER_CHANNEL_NAME)
+                .setSmallIcon(R.drawable.ic_launcher_lockscreen)
+                .setContentTitle(getString(R.string.app_name))
+                .setOnlyAlertOnce(true).setOngoing(true).build()
+            androidx.core.app.ServiceCompat.startForeground(this,
+                com.github.libretube.enums.NotificationId.PLAYER_PLAYBACK.id, notification,
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    private fun stopEmptyResumption(generation: Int) {
+        if (generation == sourceGeneration && player.mediaItemCount == 0) {
+            androidx.core.app.ServiceCompat.stopForeground(this, STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
     override fun onPlaybackResumption(
         mediaSession: MediaSession,
         controller: MediaSession.ControllerInfo,
@@ -256,6 +279,7 @@ class AudioPlaybackService : MediaLibraryService(), MediaLibrarySession.Callback
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
         val result = com.google.common.util.concurrent.SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
         if (switchingSource || explicitlyStopped) {
+            if (isForPlayback) stopEmptyResumption(sourceGeneration)
             result.setException(IllegalStateException("Playback is already changing or explicitly stopped"))
             return result
         }
@@ -297,7 +321,10 @@ class AudioPlaybackService : MediaLibraryService(), MediaLibrarySession.Callback
                     audio.source.mediaItem.mediaMetadata.buildUpon().setExtras(extras).build()).build()
                 result.set(MediaSession.MediaItemsWithStartPosition(listOf(item), 0, position))
             } catch (e: CancellationException) { result.setException(e); throw e }
-            catch (e: Exception) { result.setException(e) }
+            catch (e: Exception) {
+                result.setException(e)
+                if (isForPlayback) stopEmptyResumption(generation)
+            }
         }
         if (isForPlayback) sourceJob = job
         return result

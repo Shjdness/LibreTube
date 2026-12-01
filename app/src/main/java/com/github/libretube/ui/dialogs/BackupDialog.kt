@@ -31,7 +31,7 @@ class BackupDialog : DialogFragment() {
         val onSelected: suspend (BackupFile) -> Unit
     ) {
         data object Listening : BackupOption(R.string.audio_recent_playlists, onSelected = {
-            it.playlistListening = Database.playlistListeningDao().getAll().filter { entry -> entry.trackId.isNotBlank() }
+            it.playlistListening = Database.playlistListeningDao().getAll()
         })
         data object TimeMarks : BackupOption(R.string.audio_time_marks, onSelected = {
             it.timeMarks = Database.audioTimeMarkDao().getAll()
@@ -150,6 +150,13 @@ class BackupDialog : DialogFragment() {
                             Database.withTransaction {
                                 backupOptions.forEachIndexed { index, option ->
                                     if (selected[index]) option.onSelected(backupFile)
+                                }
+                                // Checkpoints need their local playlist identity even in a selective backup.
+                                val savedIds = backupFile.playlistListening.orEmpty().map { it.playlistId }.toSet()
+                                if (savedIds.isNotEmpty() && backupFile.localPlaylists.isNullOrEmpty()) {
+                                    backupFile.localPlaylists = Database.localPlaylistsDao().getAll().filter {
+                                        it.playlist.id.toString() in savedIds
+                                    }
                                 }
                             }
 
