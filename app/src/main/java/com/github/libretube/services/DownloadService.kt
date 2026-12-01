@@ -78,6 +78,12 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.io.path.createFile
 import kotlin.io.path.deleteIfExists
@@ -98,6 +104,9 @@ class DownloadService : LifecycleService() {
     private lateinit var summaryNotification: Notification
 
     private val runningIds = mutableSetOf<Int>()
+    private val downloadJobs = mutableMapOf<Int, Job>()
+    private val lookupJobs = mutableMapOf<String, Job>()
+    private val activeProviders = mutableMapOf<Int, DownloadProvider>()
     private val activeIds = ConcurrentHashMap.newKeySet<Int>()
     private val startRequests = AtomicInteger()
     private val latestStartId = AtomicInteger()
@@ -114,6 +123,7 @@ class DownloadService : LifecycleService() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         notificationManager = getSystemService()!!
         summaryNotification = Builder(this, DOWNLOAD_CHANNEL_NAME)
             .setSmallIcon(R.drawable.ic_launcher_lockscreen)
@@ -177,7 +187,7 @@ class DownloadService : LifecycleService() {
     }
 
     private suspend fun submitAudio(ids: List<String>) {
-        val videoIds = ids.filter(VIDEO_ID::matches).distinct()
+        val videoIds = ids.filter { VIDEO_ID.matches(it) && it !in deletingAudio }.distinct()
         if (videoIds.isEmpty()) return
         Database.downloadDao().insertPendingAudio(videoIds.map { PendingAudioDownload(it) })
         processPendingAudio(videoIds)
@@ -187,7 +197,8 @@ class DownloadService : LifecycleService() {
         for (batch in ids.chunked(12)) {
             coroutineScope {
                 batch.forEach { id ->
-                    launch {
+                    if (id in lookupJobs || id in deletingAudio) return@forEach
+                    val lookup = launch(start = CoroutineStart.LAZY) {
                         try {
                             enqueueAudio(id)
                         } catch (e: CancellationException) {
@@ -195,15 +206,17 @@ class DownloadService : LifecycleService() {
                         } catch (e: Exception) {
                             Database.downloadDao().failPendingAudio(id, e.localizedMessage.orEmpty().take(300))
                             reportDownloadFailure(e, -1)
-                        }
+                        } finally { lookupJobs.remove(id) }
                     }
+                    lookupJobs[id] = lookup
+                    lookup.start()
                 }
             }
         }
     }
 
     private suspend fun enqueueAudio(videoId: String) {
-        if (!pendingAudio.add(videoId)) return
+        if (videoId in deletingAudio || !pendingAudio.add(videoId)) return
         try {
             Database.downloadDao().failPendingAudio(videoId, "")
             val status = Database.downloadDao().audioStatus(videoId)
@@ -355,7 +368,8 @@ class DownloadService : LifecycleService() {
             }
             SabrDownloadProvider(item, streams, selectedStream)
         }
-        downloadFile(item, provider)
+        activeProviders[item.id] = provider
+        try { downloadFile(item, provider) } finally { activeProviders.remove(item.id) }
     }
 
     /**
@@ -375,7 +389,9 @@ class DownloadService : LifecycleService() {
         var numberOfTries = 0
         try {
             while (isDownloading(item.id)) {
-                when (val result = downloadProvider.downloadNextChunk(item, sink)) {
+                val result = downloadProvider.downloadNextChunk(item, sink)
+                if (!isDownloading(item.id) || item.videoId in deletingAudio) return
+                when (result) {
                     DownloadProgressResult.DownloadComplete -> {
                         sink.flush()
                         val actualSize = item.path.fileSize()
@@ -448,7 +464,7 @@ class DownloadService : LifecycleService() {
             waitingIds.remove(id)
             runningIds.add(id)
             activeIds.add(id)
-            workerScope.launch {
+            val job = workerScope.launch(start = CoroutineStart.LAZY) {
                 try {
                     val item = Database.downloadDao().findDownloadItemById(id) ?: return@launch
                     if (!item.isFinished && isDownloading(id)) selectFormatAndDownloadFile(item)
@@ -457,12 +473,15 @@ class DownloadService : LifecycleService() {
                 } catch (e: Exception) {
                     reportDownloadFailure(e, id)
                 } finally {
+                    downloadJobs.remove(id)
                     runningIds.remove(id)
                     activeIds.remove(id)
                     startNextEnqueueDownload()
                     stopServiceIfDone()
                 }
             }
+            downloadJobs[id] = job
+            job.start()
         }
     }
 
@@ -488,6 +507,7 @@ class DownloadService : LifecycleService() {
     }
 
     private suspend fun start(item: DownloadItem) {
+        if (item.videoId in deletingAudio || !Database.downloadDao().hasPendingAudio(item.videoId)) return
         item.path = getDownloadPath(DownloadHelper.AUDIO_DIR, item.fileName)
             .apply { deleteIfExists() }.createFile()
         item.id = Database.downloadDao().insertDownloadItem(item).toInt()
@@ -511,6 +531,11 @@ class DownloadService : LifecycleService() {
     private suspend fun pauseDownload(id: Int) {
         waitingIds.remove(id)
         activeIds.remove(id)
+        val job = downloadJobs[id]
+        if (job != null && job !== currentCoroutineContext()[Job]) {
+            activeProviders[id]?.cancel()
+            job.cancelAndJoin()
+        }
         _downloadFlow.emit(id to DownloadStatus.Paused)
     }
 
@@ -545,21 +570,23 @@ class DownloadService : LifecycleService() {
     }
 
     private suspend fun stopDownload(id: Int) {
-        waitingIds.remove(id)
-        activeIds.remove(id)
         val item = Database.downloadDao().findDownloadItemById(id) ?: return
+        val record = Database.downloadDao().findById(item.videoId) ?: return
+        DownloadHelper.deleteDownloadIncludingFiles(record)
         notificationManager.cancel(item.getNotificationId())
-        Database.downloadDao().updateAudioStatus(com.github.libretube.db.obj.AudioDownloadStatus(item.videoId, false))
-        Database.downloadDao().deleteDownloadItemById(id)
-        item.path.deleteIfExists()
         _downloadFlow.emit(id to DownloadStatus.Stopped)
     }
 
+    private suspend fun stopAudioJobs(videoId: String) {
+        lookupJobs[videoId]?.takeUnless { it === currentCoroutineContext()[Job] }?.cancelAndJoin()
+        Database.downloadDao().findById(videoId)?.downloadItems?.forEach { pauseDownload(it.id) }
+    }
+
     private fun stopServiceIfDone() {
-        if (startRequests.get() != 0 || waitingIds.isNotEmpty() || runningIds.isNotEmpty()) return
+        if (deletingAudio.isNotEmpty() || startRequests.get() != 0 || waitingIds.isNotEmpty() || runningIds.isNotEmpty()) return
         val finishedStartId = latestStartId.get()
         lifecycleScope.launch(Dispatchers.Main.immediate) {
-            if (startRequests.get() == 0 && latestStartId.get() == finishedStartId &&
+            if (deletingAudio.isEmpty() && startRequests.get() == 0 && latestStartId.get() == finishedStartId &&
                 stopSelfResult(finishedStartId)
             ) leaveForeground()
         }
@@ -701,6 +728,8 @@ class DownloadService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
+        activeProviders.values.forEach { it.cancel() }
         leaveForeground()
         activeIds.clear()
         getSystemService<ConnectivityManager>()?.unregisterNetworkCallback(networkCallback)
@@ -718,6 +747,20 @@ class DownloadService : LifecycleService() {
     }
 
     companion object {
+        @Volatile private var instance: DownloadService? = null
+        private val deletingAudio = ConcurrentHashMap.newKeySet<String>()
+        private val deletionMutex = Mutex()
+        suspend fun <T> withAudioDeletion(videoId: String, action: suspend () -> T): T = deletionMutex.withLock {
+            deletingAudio.add(videoId)
+            try {
+                instance?.let { service -> withContext(service.dispatcher) { service.stopAudioJobs(videoId) } }
+                action()
+            } finally {
+                deletingAudio.remove(videoId)
+                instance?.let { service -> service.workerScope.launch { service.stopServiceIfDone() } }
+            }
+        }
+
         private const val DOWNLOAD_NOTIFICATION_GROUP = "download_notification_group"
         const val ACTION_SERVICE_STARTED =
             "com.github.libretube.services.DownloadService.ACTION_SERVICE_STARTED"

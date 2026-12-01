@@ -30,6 +30,9 @@ interface DownloadDao {
     @Query("SELECT * FROM AudioDownloadStatus")
     suspend fun audioStatuses(): List<com.github.libretube.db.obj.AudioDownloadStatus>
 
+    @Query("SELECT * FROM AudioDownloadStatus")
+    fun observeAudioStatuses(): Flow<List<com.github.libretube.db.obj.AudioDownloadStatus>>
+
     @Query("SELECT videoId FROM AudioDownloadStatus WHERE ready = 1")
     fun observeReadyAudioIds(): Flow<List<String>>
 

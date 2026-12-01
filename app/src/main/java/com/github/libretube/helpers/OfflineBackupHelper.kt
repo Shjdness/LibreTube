@@ -29,12 +29,12 @@ object OfflineBackupHelper {
     @OptIn(ExperimentalSerializationApi::class)
     suspend fun write(context: Context, output: OutputStream, backup: BackupFile, includeAudio: Boolean) {
         if (!includeAudio) {
-            JsonHelper.json.encodeToStream(backup, output)
+            writeManifest(backup, output)
             return
         }
         ZipOutputStream(output).use { zip ->
             zip.putNextEntry(ZipEntry("manifest.json"))
-            JsonHelper.json.encodeToStream(backup, zip)
+            writeManifest(backup, zip)
             zip.closeEntry()
             for (entry in backup.downloads.orEmpty()) {
                 val id = entry.track.url?.toID() ?: continue
@@ -92,6 +92,23 @@ object OfflineBackupHelper {
             require(expected.filterValues { it.size > 0 }.keys.all { it in seen }) { "Backup audio is missing" }
             return backup
         }
+    }
+
+    @OptIn(ExperimentalSerializationApi::class)
+    internal fun writeManifest(backup: BackupFile, output: OutputStream) {
+        var written = 0L
+        val bounded = object : java.io.FilterOutputStream(output) {
+            override fun write(value: Int) {
+                require(++written <= 32L * 1024 * 1024) { "Backup manifest is too large" }
+                out.write(value)
+            }
+            override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                require(written + length <= 32L * 1024 * 1024) { "Backup manifest is too large" }
+                out.write(bytes, offset, length); written += length
+            }
+        }
+        JsonHelper.json.encodeToStream(backup, bounded)
+        bounded.flush()
     }
 
     private fun readManifest(input: InputStream): BackupFile {

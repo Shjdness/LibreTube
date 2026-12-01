@@ -16,6 +16,7 @@ import com.github.libretube.services.DownloadService
 import com.github.libretube.services.PlaylistDownloadEnqueueService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.room.withTransaction
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.deleteIfExists
@@ -84,19 +85,17 @@ object DownloadHelper {
     suspend fun getDownloadedAudioQueue(videoIds: List<String>): List<DownloadWithItems> =
         com.github.libretube.repo.AudioLibraryRepository.readyDownloads(videoIds)
 
-    suspend fun deleteDownloadIncludingFiles(downloadWithItems: DownloadWithItems) {
-        val download = downloadWithItems.download
-        val items = downloadWithItems.downloadItems
-
-        items.forEach {
-            it.path.deleteIfExists()
-        }
-        runCatching {
-            download.thumbnailPath?.deleteIfExists()
-        }
-
-        withContext(Dispatchers.IO) {
-            DatabaseHolder.Database.downloadDao().deleteDownload(download)
+    suspend fun deleteDownloadIncludingFiles(downloadWithItems: DownloadWithItems) = withContext(Dispatchers.IO) {
+        val id = downloadWithItems.download.videoId
+        DownloadService.withAudioDeletion(id) {
+            val dao = DatabaseHolder.Database.downloadDao()
+            val current = dao.findById(id)
+            current?.downloadItems?.forEach { it.path.deleteIfExists() }
+            runCatching { current?.download?.thumbnailPath?.deleteIfExists() }
+            DatabaseHolder.Database.withTransaction {
+                dao.removePendingAudio(id)
+                current?.let { dao.deleteDownload(it.download) }
+            }
         }
     }
 }

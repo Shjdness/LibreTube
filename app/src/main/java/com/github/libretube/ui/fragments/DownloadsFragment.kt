@@ -301,8 +301,7 @@ class DownloadsFragment : DynamicLayoutManagerFragment(R.layout.fragment_downloa
         val position = audioAdapter.currentList.indexOfFirst { it.audioItem?.id == id }
         if (position < 0) return
 
-        val item = audioAdapter.currentList[position]
-        if (status is DownloadStatus.Progress) item.currentAudioBytes = status.downloaded
+        audioAdapter.recordProgress(id, (status as? DownloadStatus.Progress)?.downloaded)
         val row = binding.downloadsRecView.findViewHolderForAdapterPosition(position) as? DownloadsViewHolder
         row?.binding?.apply {
             when (status) {

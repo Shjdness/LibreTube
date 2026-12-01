@@ -649,4 +649,5 @@
     <string name="audio_recent_playlists">最近收听</string>
     <string name="audio_search_marks">搜索时间书签</string>
     <string name="audio_share_cache_full">临时分享空间已满，可另存为文件，或待旧分享过期后重试</string>
+    <string name="audio_delete_failed">音频未能删除，请重试。</string>
 </resources>

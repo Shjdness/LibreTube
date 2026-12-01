@@ -60,6 +60,8 @@ object BackupHelper {
                 require(backupFile.version == 1) { "Unsupported backup version" }
                 // Validate before the database transaction or any preference replacement.
                 com.github.libretube.util.PreferenceBackupPolicy.validate(backupFile.preferences.orEmpty())
+                com.github.libretube.util.PlaylistListeningStore.validateBackup(backupFile.playlistListening.orEmpty())
+                com.github.libretube.util.PlaylistListeningStore.migrateLegacy(context)
                 val playlistIds = mutableMapOf<String, String>()
                 Database.withTransaction {
 
@@ -105,6 +107,8 @@ object BackupHelper {
                         if (id != null) Database.downloadDao().insertPendingPlaylist(it.copy(playlistId = id))
                     }
                     OfflineBackupHelper.restoreDownloads(backupFile.downloads.orEmpty(), staging)
+                    Database.playlistListeningDao().merge(com.github.libretube.util.PlaylistListeningStore.remapForRestore(
+                        backupFile.playlistListening.orEmpty(), playlistIds))
                 }
 
                 val preferences = backupFile.preferences?.map { item ->
@@ -113,6 +117,7 @@ object BackupHelper {
                     )) else item
                 }
                 restorePreferences(context, preferences)
+                com.github.libretube.util.PlaylistListeningStore.changes.value++
             } finally {
                 withContext(NonCancellable) { cleanupInterruptedRestoresLocked(context) }
             }

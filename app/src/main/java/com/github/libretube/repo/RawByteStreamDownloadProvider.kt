@@ -4,6 +4,11 @@ import com.github.libretube.db.obj.DownloadItem
 import com.github.libretube.helpers.DownloadHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import com.github.libretube.util.consumeCancellable
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -25,6 +30,8 @@ class RawByteStreamDownloadProvider(
         .retryOnConnectionFailure(true)
         .build(),
 ) : DownloadProvider {
+    @Volatile private var activeCall: okhttp3.Call? = null
+    override fun cancel() { activeCall?.cancel() }
     override suspend fun downloadNextChunk(item: DownloadItem, sink: BufferedSink): DownloadProgressResult =
         withContext(Dispatchers.IO) {
             sink.flush()
@@ -43,7 +50,9 @@ class RawByteStreamDownloadProvider(
                 .header("Accept-Encoding", "identity").build()
             var rollback = start
             try {
-                httpClient.newCall(request).execute().use { response ->
+                val call = httpClient.newCall(request)
+                activeCall = call
+                call.consumeCancellable { response ->
                     when (response.code) {
                         206 -> {
                             val range = CONTENT_RANGE.matchEntire(response.header("Content-Range").orEmpty())
@@ -59,6 +68,7 @@ class RawByteStreamDownloadProvider(
                             val chunk = Buffer()
                             val source = response.body.source()
                             while (true) {
+                                currentCoroutineContext().ensureActive()
                                 val count = source.read(chunk, min(64 * 1024L, expected - chunk.size + 1))
                                 if (count == -1L) break
                                 if (chunk.size > expected) throw IOException("Audio chunk exceeds its range")
@@ -82,6 +92,7 @@ class RawByteStreamDownloadProvider(
                             var written = 0L
                             val buffer = Buffer()
                             while (true) {
+                                currentCoroutineContext().ensureActive()
                                 val count = source.read(buffer, 64 * 1024L)
                                 if (count == -1L) break
                                 written += count
@@ -97,11 +108,15 @@ class RawByteStreamDownloadProvider(
                         else -> DownloadProgressResult.Failed
                     }
                 }
+            } catch (e: CancellationException) {
+                withContext(NonCancellable) { truncate(item, sink, rollback) }
+                throw e
             } catch (e: IOException) {
-                // Discard buffered bytes and roll back any partial disk write before retrying.
-                truncate(item, sink, rollback)
+                // Rollback before retry or cancellation; deletion waits for this cleanup to finish.
+                withContext(NonCancellable) { truncate(item, sink, rollback) }
+                currentCoroutineContext().ensureActive()
                 DownloadProgressResult.Failed
-            }
+            } finally { activeCall = null }
         }
 
     private fun truncate(item: DownloadItem, sink: BufferedSink, size: Long) {

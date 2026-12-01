@@ -30,6 +30,9 @@ class BackupDialog : DialogFragment() {
         @StringRes val name: Int,
         val onSelected: suspend (BackupFile) -> Unit
     ) {
+        data object Listening : BackupOption(R.string.audio_recent_playlists, onSelected = {
+            it.playlistListening = Database.playlistListeningDao().getAll().filter { entry -> entry.trackId.isNotBlank() }
+        })
         data object TimeMarks : BackupOption(R.string.audio_time_marks, onSelected = {
             it.timeMarks = Database.audioTimeMarkDao().getAll()
         })
@@ -108,6 +111,7 @@ class BackupDialog : DialogFragment() {
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         val backupOptions = listOf(
+            BackupOption.Listening,
             BackupOption.TimeMarks,
             BackupOption.WatchHistory,
             BackupOption.WatchPositions,
@@ -140,6 +144,7 @@ class BackupDialog : DialogFragment() {
 
                     lifecycleScope.launch(Dispatchers.IO) {
                         try {
+                            com.github.libretube.util.PlaylistListeningStore.migrateLegacy(appContext)
                             val backupFile = BackupFile()
 
                             Database.withTransaction {

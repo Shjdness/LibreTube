@@ -27,6 +27,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class DownloadsAdapter(
     private val context: Context,
@@ -38,6 +39,11 @@ class DownloadsAdapter(
         old.audioUnavailable == new.audioUnavailable && old.unavailableReason == new.unavailableReason &&
         old.currentAudioBytes == new.currentAudioBytes
 }) {
+    private val progressBytes = mutableMapOf<Int, Long>()
+    fun recordProgress(id: Int, bytes: Long?) {
+        if (bytes == null) progressBytes.remove(id) else progressBytes[id] = bytes
+    }
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): DownloadsViewHolder {
         val binding = VideoRowBinding.inflate(
             LayoutInflater.from(parent.context),
@@ -63,7 +69,7 @@ class DownloadsAdapter(
             watchProgress.setWatchProgressLength(download.videoId, download.duration ?: 0)
 
             val downloadSize = audio.downloadSize
-            val currentSize = downloadWithItems.currentAudioBytes
+            val currentSize = progressBytes[audio.id] ?: downloadWithItems.currentAudioBytes
             val ready = downloadWithItems.finishedAudio != null
 
             progressBar.isIndeterminate = downloadSize <= 0L
@@ -156,7 +162,16 @@ class DownloadsAdapter(
     }
 
     private fun deleteDownload(item: DownloadWithItems) {
-        CoroutineScope(Dispatchers.IO).launch { DownloadHelper.deleteDownloadIncludingFiles(item) }
+        CoroutineScope(Dispatchers.IO).launch { deleteSafely(item) }
+    }
+
+    private suspend fun deleteSafely(item: DownloadWithItems) {
+        try { DownloadHelper.deleteDownloadIncludingFiles(item) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            android.util.Log.w("AudioDownloads", "Could not delete audio", e)
+            withContext(Dispatchers.Main) { android.widget.Toast.makeText(context, R.string.audio_delete_failed, android.widget.Toast.LENGTH_LONG).show() }
+        }
     }
 
     fun deleteAllDownloads(onlyDeleteWatched: Boolean) {
@@ -164,7 +179,7 @@ class DownloadsAdapter(
         CoroutineScope(Dispatchers.IO).launch {
             downloads.filter { item ->
                 !onlyDeleteWatched || DatabaseHelper.isVideoWatched(item.download.videoId, item.download.duration ?: 0)
-            }.forEach { DownloadHelper.deleteDownloadIncludingFiles(it) }
+            }.forEach { deleteSafely(it) }
         }
     }
 }

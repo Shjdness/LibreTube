@@ -15,6 +15,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import com.github.libretube.util.consumeCancellable
 import misc.Common.FormatId
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -195,6 +198,11 @@ class SabrClient private constructor(
     private val partialSegments = mutableMapOf<Int, Segment>()
 
     /** HTTP Client for requesting UMP data. */
+    @Volatile private var activeCall: okhttp3.Call? = null
+    @Volatile private var activeJob: Job? = null
+    @Volatile private var cancelled = false
+    fun cancel() { cancelled = true; activeCall?.cancel(); activeJob?.cancel() }
+
     private val client: OkHttpClient = OkHttpClient.Builder()
         .addInterceptor { chain ->
             val request = chain.request().newBuilder()
@@ -295,6 +303,9 @@ class SabrClient private constructor(
         initializedFormats[itag]?.bufferedSegments?.keys?.retainAll(playbackRequest.bufferedSegments)
 
         return runBlocking {
+            activeJob = currentCoroutineContext()[Job]
+            if (cancelled) throw kotlinx.coroutines.CancellationException("SABR request cancelled")
+            try {
             // ensure that the data is only ever accessed by a single thread
             withContext(dispatcher) {
                 var format = initializedFormats[itag]
@@ -314,6 +325,7 @@ class SabrClient private constructor(
                 format = format ?: initializedFormats[itag]
                 return@withContext format?.getSegment(playbackRequest.segment)
             }
+            } finally { activeJob = null }
         }
     }
 
@@ -409,13 +421,15 @@ class SabrClient private constructor(
             .build()
 
         lastRequestMs = Instant.now().toEpochMilli()
-        val response = client.newCall(request).execute()
-        if (!response.isSuccessful) {
-            Log.e(TAG, "fetchStreamData: Failed to fetch data (${response.code})")
-            throw Exception("HTTP request failed: ${response.code}")
-        }
-
-        return response.body.bytes()
+        val call = client.newCall(request)
+        activeCall = call
+        if (cancelled) call.cancel()
+        return try {
+            call.consumeCancellable { response ->
+                check(response.isSuccessful) { "HTTP request failed: " + response.code }
+                response.body.bytes()
+            }
+        } finally { activeCall = null }
     }
 
     /**

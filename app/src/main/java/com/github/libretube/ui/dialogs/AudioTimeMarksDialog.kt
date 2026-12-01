@@ -135,7 +135,8 @@ class AudioTimeMarksDialog : DialogFragment() {
                 player.release()
             } else {
                 val command = player.sendCustomCommand(AudioPlaybackService.startServiceCommand,
-                    androidx.core.os.bundleOf(IntentData.playerData to PlayerData(mark.trackId, keepQueue = true,
+                    androidx.core.os.bundleOf(IntentData.playerData to PlayerData(mark.trackId, keepQueue = com.github.libretube.util.PlayingQueue.getStreams().any {
+                            it.url?.substringAfterLast('/') == mark.trackId },
                         isOffline = AudioLibraryRepository.offlineOnly, resumePositionMs = mark.positionMs)))
                 command.addListener({ player.release() }, androidx.core.content.ContextCompat.getMainExecutor(appContext))
             }

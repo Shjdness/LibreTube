@@ -28,6 +28,7 @@ class SabrDownloadProvider(
     streams: Streams,
     stream: PipedStream,
 ) : DownloadProvider {
+    override fun cancel() { downloadHandle.sabrClient.cancel() }
     private val downloadHandle: SabrDownloaderHandle
 
     init {

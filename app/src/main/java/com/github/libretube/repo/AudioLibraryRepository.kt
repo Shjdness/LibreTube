@@ -31,18 +31,21 @@ object AudioLibraryRepository {
     val offlineOnly get() = PreferenceHelper.getBoolean(OFFLINE_ONLY, false)
 
     fun observeDownloads() = kotlinx.coroutines.flow.combine(Database.downloadDao().observeDownloads(),
-        Database.downloadDao().observeReadyAudioIds()) { records, _ ->
+        Database.downloadDao().observeAudioStatuses()) { records, states ->
         updateAuthors(records)
-        val statuses = Database.downloadDao().audioStatuses().associateBy { it.videoId }
-        records.forEach {
-            val status = statuses[it.download.videoId]
+        val statuses = states.associateBy { it.videoId }
+        // Room may reuse the records across status emissions. Never mutate a published row.
+        records.map { snapshotForDisplay(it, statuses[it.download.videoId]) }
+
+    }.flowOn(Dispatchers.IO)
+
+    internal fun snapshotForDisplay(record: DownloadWithItems, status: AudioDownloadStatus?): DownloadWithItems =
+        record.copy(download = record.download.copy(), downloadItems = record.downloadItems.map { it.copy() }).also {
             it.audioUnavailable = status?.ready == false
             it.unavailableReason = status?.reason.orEmpty()
             it.currentAudioBytes = it.audioItem?.let { audio -> runCatching { java.nio.file.Files.size(audio.path) }.getOrDefault(0) } ?: 0
             it.finishedAudio
         }
-        records
-    }.flowOn(Dispatchers.IO)
 
     fun observeReadyIds() = Database.downloadDao().observeReadyAudioIds().map { it.toSet() }
 

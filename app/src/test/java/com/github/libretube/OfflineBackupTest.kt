@@ -42,6 +42,22 @@ class OfflineBackupTest {
         try { OfflineBackupHelper.read(input, temp) }
         finally { temp.deleteRecursively() }
     }
+    @Test fun generatedManifestWithListeningStateCanBeReadBack() {
+        val backup = BackupFile(playlistListening = listOf(com.github.libretube.util.PlaylistListeningStore.Entry(
+            "3", trackId = "QAoffline01", positionMs = 12345)))
+        val output = ByteArrayOutputStream()
+        OfflineBackupHelper.writeManifest(backup, output)
+        val temp = Files.createTempDirectory("backup-write-test").toFile()
+        try {
+            val restored = OfflineBackupHelper.read(ByteArrayInputStream(output.toByteArray()), temp)
+            assertEquals(backup.playlistListening, restored.playlistListening)
+        } finally { temp.deleteRecursively() }
+    }
+    @Test(expected = IllegalArgumentException::class) fun writerRejectsAManifestItsReaderCannotLoad() {
+        val backup = BackupFile(bookmarkSnapshots = listOf(BookmarkSnapshot("PLlarge", "x".repeat(33 * 1024 * 1024), true, 1)))
+        OfflineBackupHelper.writeManifest(backup, java.io.OutputStream.nullOutputStream())
+    }
+
     private val id = "QAoffline01"
     private fun archive(entryName: String, expectedSize: Long = 4): ByteArray {
         val backup = BackupFile(downloads = listOf(OfflineDownloadBackup(

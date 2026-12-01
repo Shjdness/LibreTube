@@ -667,4 +667,5 @@
     <string name="audio_recent_playlists">Recently listened</string>
     <string name="audio_search_marks">Search time bookmarks</string>
     <string name="audio_share_cache_full">Temporary share storage is full. Save the audio as a file, or retry after older shares expire.</string>
+    <string name="audio_delete_failed">Could not delete audio. Please retry.</string>
 </resources>

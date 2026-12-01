@@ -135,6 +135,6 @@ object PlaylistsHelper {
     suspend fun deletePlaylist(playlistId: String) = userDataRepository.deletePlaylist(playlistId)
 
     // TODO: remove this and pass the type information down instead
-    private fun isYouTubePlaylist(playlistId: String) = playlistId.startsWith("PL") && playlistId.length == 34
-    fun getPlaylistType(playlistId: String) = if (isYouTubePlaylist(playlistId)) PlaylistType.PUBLIC else PlaylistType.PRIVATE
+    fun getPlaylistType(playlistId: String) =
+        if (playlistId.toIntOrNull()?.let { it > 0 } == true) PlaylistType.PRIVATE else PlaylistType.PUBLIC
 }

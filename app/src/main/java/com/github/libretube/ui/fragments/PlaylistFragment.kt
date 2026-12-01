@@ -141,7 +141,8 @@ class PlaylistFragment : DynamicLayoutManagerFragment(R.layout.fragment_playlist
             if (savedInstanceState == null) listening?.let {
                 selectedAuthor = it.author
                 selectedSortOrder = it.sort
-                playlistViewModel.setQuery(it.query)
+                // A remembered query must never silently hide the playlist behind a closed search bar.
+                playlistViewModel.setQuery(null)
             }
             if (_binding != null) showPlaylistVideos()
         }

@@ -23,6 +23,7 @@ sealed class DownloadProgressResult {
 }
 
 interface DownloadProvider {
+    fun cancel() {}
     /**
      * Start or continue downloading from `byteStartPosition`.
      */

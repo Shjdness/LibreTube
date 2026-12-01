@@ -64,6 +64,7 @@ class AudioPlaybackService : MediaLibraryService(), MediaLibrarySession.Callback
     private lateinit var trackSelector: DefaultTrackSelectorWithAudioQualitySupport
     private var session: MediaLibrarySession? = null
     private var sourceJob: Job? = null
+    private var resumeSource: ResolvedAudio? = null
     private var checkpointJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var sleepOriginalVolume = 1f
@@ -248,13 +249,69 @@ class AudioPlaybackService : MediaLibraryService(), MediaLibrarySession.Callback
         else sleepPreferences.edit().clear().apply()
     }
 
+    override fun onPlaybackResumption(
+        mediaSession: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        isForPlayback: Boolean
+    ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        val result = com.google.common.util.concurrent.SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+        if (switchingSource || explicitlyStopped) {
+            result.setException(IllegalStateException("Playback is already changing or explicitly stopped"))
+            return result
+        }
+        val generation = if (isForPlayback) ++sourceGeneration else sourceGeneration
+        val job = scope.launch {
+            try {
+                val saved = withContext(Dispatchers.IO) { PlaybackStateStore.load(this@AudioPlaybackService) }
+                    ?: error("No saved queue")
+                val offline = saved.localOnly || com.github.libretube.repo.AudioLibraryRepository.offlineOnly ||
+                    !NetworkHelper.isNetworkAvailable(this@AudioPlaybackService)
+                val tracks = if (offline) withContext(Dispatchers.IO) {
+                    com.github.libretube.repo.AudioLibraryRepository.readyDownloads(saved.tracks.mapNotNull { it.url?.toID() })
+                        .map { it.download.toStreamItem() }
+                } else saved.tracks
+                val id = saved.trackId.takeIf { old -> tracks.any { it.url?.toID() == old } }
+                    ?: tracks.firstOrNull()?.url?.toID() ?: error("No available audio")
+                val position = if (id == saved.trackId) saved.positionMs.coerceAtLeast(0) else 0L
+                if (!isForPlayback) {
+                    val track = tracks.first { it.url?.toID() == id }
+                    val item = MediaItem.Builder().setMediaId(id).setMediaMetadata(MediaMetadata.Builder()
+                        .setTitle(track.title).setArtist(track.uploaderName).build()).build()
+                    result.set(MediaSession.MediaItemsWithStartPosition(listOf(item), 0, position))
+                    return@launch
+                }
+                val audio = sourceResolver.resolve(id, allowNetwork = !offline) ?: error("Audio is unavailable")
+                if (generation != sourceGeneration || explicitlyStopped) error("Playback request was superseded")
+                localOnly = offline
+                queueName = saved.queueName
+                playlistId = saved.playlistId
+                playlistNextPage = saved.playlistNextPage
+                lastPauseWall = saved.pausedAt
+                lastPauseTrackId = saved.trackId
+                PlayingQueue.setStreams(tracks)
+                resumeSource = audio
+                val extras = Bundle(audio.source.mediaItem.mediaMetadata.extras ?: Bundle.EMPTY).apply {
+                    putInt("resume_generation", generation)
+                }
+                val item = audio.source.mediaItem.buildUpon().setMediaMetadata(
+                    audio.source.mediaItem.mediaMetadata.buildUpon().setExtras(extras).build()).build()
+                result.set(MediaSession.MediaItemsWithStartPosition(listOf(item), 0, position))
+            } catch (e: CancellationException) { result.setException(e); throw e }
+            catch (e: Exception) { result.setException(e) }
+        }
+        if (isForPlayback) sourceJob = job
+        return result
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
     override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
         val commands = super.onConnect(session, controller)
         return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
             .setAvailableSessionCommands(commands.availableSessionCommands.buildUpon()
-                .add(startServiceCommand).add(stopServiceCommand).add(runPlayerActionCommand).build())
+                .apply { if (controller.uid == android.os.Process.myUid()) {
+                    add(startServiceCommand); add(stopServiceCommand); add(runPlayerActionCommand)
+                } }.build())
             .setAvailablePlayerCommands(commands.availablePlayerCommands.buildUpon()
                 .addAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_PREVIOUS,
                     Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM).build())
@@ -267,8 +324,11 @@ class AudioPlaybackService : MediaLibraryService(), MediaLibrarySession.Callback
         customCommand: SessionCommand,
         args: Bundle
     ): ListenableFuture<SessionResult> {
+        if (controller.uid != android.os.Process.myUid()) return Futures.immediateFuture(
+            SessionResult(SessionResult.RESULT_ERROR_PERMISSION_DENIED))
         when (customCommand) {
             startServiceCommand -> {
+                resumeSource = null
                 val request = args.parcelable<PlayerData>(IntentData.playerData)
                 val id = request?.videoId?.toID()
                 if (request == null || id == null || !VIDEO_ID.matches(id)) {
@@ -625,6 +685,17 @@ class AudioPlaybackService : MediaLibraryService(), MediaLibrarySession.Callback
     }
 
     private inner class QueuePlayer(player: Player) : ForwardingPlayer(player) {
+        override fun setMediaItems(items: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long) {
+            val item = items.getOrNull(startIndex)
+            val generation = item?.mediaMetadata?.extras?.getInt("resume_generation", -1) ?: -1
+            if (generation != -1) {
+                val audio = resumeSource
+                if (generation != sourceGeneration || audio?.source?.mediaItem?.mediaId != item?.mediaId) return
+                resumeSource = null
+                onTrackSelected(item!!.mediaId, audio!!)
+                this@AudioPlaybackService.player.setMediaSource(audio.source, startPositionMs.coerceAtLeast(0))
+            } else super.setMediaItems(items, startIndex, startPositionMs)
+        }
         override fun play() {
             if (com.github.libretube.repo.AudioLibraryRepository.offlineOnly &&
                 player.mediaMetadata.extras?.getBoolean(IntentData.localAudio) != true) {
